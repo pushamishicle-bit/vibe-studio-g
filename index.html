@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Vibe Studio</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#f59e0b">
+    <link rel="apple-touch-icon" href="icon.jpg">
+    <style>
+        body { 
+            background: #000; color: #fff; font-family: -apple-system, system-ui, sans-serif; 
+            margin: 0; padding: env(safe-area-inset-top) 15px env(safe-area-inset-bottom) 15px;
+            display: flex; flex-direction: column; align-items: center; min-height: 100vh; justify-content: center;
+        }
+        .v-box { width: 100%; max-width: 400px; aspect-ratio: 9/16; background: #111; border-radius: 24px; overflow: hidden; position: relative; border: 1px solid #333; }
+        video { width: 100%; height: 100%; object-fit: cover; background: #000; }
+        video.mirror { transform: scaleX(-1); }
+        .cam-toggle { position: absolute; top: 15px; right: 15px; background: rgba(0,0,0,0.5); border: 1px solid #444; color: #fff; padding: 12px; border-radius: 50%; z-index: 10; display: flex; align-items: center; justify-content: center; }
+        .controls { width: 100%; max-width: 400px; margin-top: 20px; }
+        .card { background: #121212; padding: 18px; border-radius: 20px; margin-bottom: 12px; border: 1px solid #222; }
+        .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; font-weight: 600; letter-spacing: 1px; }
+        .btn { background: #222; border: none; color: #fff; padding: 10px 18px; border-radius: 12px; font-weight: 600; font-size: 11px; transition: 0.3s; }
+        .btn.active { background: #f59e0b; color: #000; }
+        input[type=range] { width: 100%; accent-color: #f59e0b; margin-top: 10px; }
+        .rec-btn { width: 100%; padding: 22px; background: #fff; color: #000; border-radius: 20px; font-weight: 800; border: none; font-size: 16px; transition: 0.2s; }
+        .rec-btn:active { transform: scale(0.96); }
+        #timer { color: #f59e0b; font-family: 'Courier New', Courier, monospace; position: absolute; top: 15px; left: 15px; background: rgba(0,0,0,0.8); padding: 6px 12px; border-radius: 8px; display: none; z-index: 10; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h2 style="color:#f59e0b; letter-spacing: 4px; font-size: 14px; margin-bottom: 20px; opacity: 0.9;">VIBE STUDIO PRO</h2>
+
+    <div class="v-box">
+        <video id="vid" autoplay playsinline muted class="mirror"></video>
+        <div id="timer">00:00</div>
+        <button class="cam-toggle" onclick="switchCam()">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+        </button>
+    </div>
+
+    <div class="controls">
+        <div class="card">
+            <div class="row"><span>REVERB</span><button id="revB" class="btn" onclick="tRev()">OFF</button></div>
+            <input type="range" id="revS" min="0" max="1" step="0.05" value="0.4" oninput="upd()">
+        </div>
+        <div class="card">
+            <div class="row"><span>ECO</span><button id="ecoB" class="btn" onclick="tEco()">OFF</button></div>
+            <input type="range" id="ecoS" min="0" max="1" step="0.05" value="0.3" oninput="upd()">
+        </div>
+        <button id="recB" class="rec-btn" onclick="toggleRec()">GRABAR VÍDEO</button>
+    </div>
+
+    <script>
+        let st, actx, mic, rev, dly, fbk, dry, wR, wE, rc, ch = [], isR = false, rO = false, eO = false, t;
+        let mode = "user";
+
+        async function init() {
+            if (st) {
+                st.getTracks().forEach(track => track.stop());
+            }
+            
+            const constraints = { 
+                video: { 
+                    facingMode: mode, 
+                    width: { ideal: 1920, min: 1280 }, 
+                    height: { ideal: 1080, min: 720 },
+                    frameRate: { ideal: 30, max: 60 }
+                }, 
+                audio: { 
+                    echoCancellation: false, 
+                    noiseSuppression: false, 
+                    autoGainControl: false,
+                    latency: 0 
+                } 
+            };
+
+            try {
+                st = await navigator.mediaDevices.getUserMedia(constraints);
+                const videoEl = document.getElementById('vid');
+                videoEl.srcObject = st;
+                
+                mode === "user" ? videoEl.classList.add('mirror') : videoEl.classList.remove('mirror');
+
+                if (!actx) {
+                    actx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+                    mic = actx.createMediaStreamSource(st);
+                    
+                    rev = actx.createConvolver();
+                    let ir = actx.createBuffer(2, actx.sampleRate * 2, actx.sampleRate);
+                    for(let i=0; i<2; i++) {
+                        let d = ir.getChannelData(i);
+                        for(let j=0; j<d.length; j++) d[j] = (Math.random()*2-1) * Math.pow(1-j/d.length, 3);
+                    }
+                    rev.buffer = ir;
+
+                    dly = actx.createDelay(1.0); 
+                    dly.delayTime.value = 0.35;
+                    fbk = actx.createGain(); 
+                    fbk.gain.value = 0.35;
+                    
+                    dry = actx.createGain(); 
+                    wR = actx.createGain(); 
+                    wE = actx.createGain();
+                    
+                    mic.connect(dry);
+                    mic.connect(rev); rev.connect(wR);
+                    mic.connect(dly); dly.connect(fbk); fbk.connect(dly); dly.connect(wE);
+                } else {
+                    mic.disconnect();
+                    mic = actx.createMediaStreamSource(st);
+                    mic.connect(dry); mic.connect(rev); mic.connect(dly);
+                }
+                upd();
+            } catch(e) { 
+                console.error("Error cámara:", e);
+                alert("Error al acceder a la cámara frontal. Asegúrate de dar permisos."); 
+            }
+        }
+
+        async function switchCam() {
+            if (isR) return;
+            mode = (mode === "user") ? "environment" : "user";
+            await init();
+        }
+
+        function upd() {
+            if(!actx) return;
+            const now = actx.currentTime;
+            wR.gain.setTargetAtTime(rO ? parseFloat(document.getElementById('revS').value) : 0, now, 0.03);
+            wE.gain.setTargetAtTime(eO ? parseFloat(document.getElementById('ecoS').value) : 0, now, 0.03);
+        }
+
+        function tRev() { rO=!rO; document.getElementById('revB').innerText=rO?'ON':'OFF'; document.getElementById('revB').className=rO?'btn active':'btn'; upd(); }
+        function tEco() { eO=!eO; document.getElementById('ecoB').innerText=eO?'ON':'OFF'; document.getElementById('ecoB').className=eO?'btn active':'btn'; upd(); }
+
+        async function toggleRec() {
+            if(!st) await init();
+            if(actx.state==='suspended') await actx.resume();
+            
+            if(!isR) {
+                let dst = actx.createMediaStreamDestination();
+                dry.connect(dst); wR.connect(dst); wE.connect(dst);
+                
+                let combinedStream = new MediaStream([
+                    ...st.getVideoTracks(),
+                    ...dst.stream.getAudioTracks()
+                ]);
+                
+                const options = {
+                    mimeType: MediaRecorder.isTypeSupported('video/mp4;codecs=h264') ? 'video/mp4;codecs=h264' : 'video/webm;codecs=vp8',
+                    videoBitsPerSecond: 4000000,
+                    audioBitsPerSecond: 128000
+                };
+
+                rc = new MediaRecorder(combinedStream, options);
+                ch = [];
+                
+                rc.ondataavailable = e => { if(e.data.size > 0) ch.push(e.data); };
+                rc.onstop = () => {
+                    const ext = options.mimeType.includes('mp4') ? 'mp4' : 'webm';
+                    let blob = new Blob(ch, { type: options.mimeType });
+                    let url = URL.createObjectURL(blob);
+                    let a = document.createElement('a');
+                    a.href = url;
+                    a.download = `VIBE_${Date.now()}.${ext}`;
+                    a.click();
+                };
+
+                rc.start(100);
+                isR = true;
+                document.getElementById('recB').innerText = "DETENER";
+                document.getElementById('recB').style.background = "#ff4444";
+                document.getElementById('timer').style.display = "block";
+                
+                let s = 0;
+                t = setInterval(() => {
+                    s++;
+                    let m = Math.floor(s/60), sec = s%60;
+                    document.getElementById('timer').innerText = `${m.toString().padStart(2,'0')}:${sec.toString().padStart(2,'0')}`;
+                }, 1000);
+            } else {
+                rc.stop();
+                isR = false;
+                document.getElementById('recB').innerText = "GRABAR VÍDEO";
+                document.getElementById('recB').style.background = "#fff";
+                document.getElementById('timer').style.display = "none";
+                clearInterval(t);
+            }
+        }
+
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js').catch(err => console.log('SW Error:', err));
+            });
+        }
+        
+        window.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>
